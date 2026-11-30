@@ -19,7 +19,7 @@ import (
 )
 
 const mcpUsage = `usage: mom mcp ls [--json]
-       mom mcp status [server] [--check] [--json]
+       mom mcp status [server] [--json]
        mom mcp login <server> [--no-browser] [--json]
        mom mcp logout <server> [--json]
        mom mcp proxy <server>
@@ -37,7 +37,6 @@ func runMCPCommand(p env.Paths, args []string) int {
 	}
 	fs := flag.NewFlagSet("mcp "+args[0], flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "JSON output")
-	check := fs.Bool("check", false, "connect and discover tools (does not call tools)")
 	noBrowser := fs.Bool("no-browser", false, "print authorization URL without opening it")
 	if err := fs.Parse(reorder(args[1:])); err != nil {
 		return 2
@@ -45,7 +44,7 @@ func runMCPCommand(p env.Paths, args []string) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if args[0] == "status" {
-		return mcpStatus(ctx, p, fs.Args(), *check, *asJSON)
+		return mcpStatus(ctx, p, fs.Args(), *asJSON)
 	}
 	if args[0] == "stop" {
 		if fs.NArg() != 0 {
@@ -130,7 +129,7 @@ func runMCPCommand(p env.Paths, args []string) int {
 	return 0
 }
 
-func mcpStatus(ctx context.Context, p env.Paths, args []string, check, asJSON bool) int {
+func mcpStatus(ctx context.Context, p env.Paths, args []string, asJSON bool) int {
 	if len(args) > 1 {
 		fmt.Fprint(os.Stderr, mcpUsage)
 		return 2
@@ -150,18 +149,16 @@ func mcpStatus(ctx context.Context, p env.Paths, args []string, check, asJSON bo
 		}
 		return 1
 	}
-	if check {
-		for i := range rows {
-			if rows[i].Mode != "proxy" || rows[i].Error != "" {
-				continue
-			}
-			client, err := mcpproxy.EnsureDaemon(ctx, p, momBin())
-			if err != nil {
-				rows[i].Error = err.Error()
-				continue
-			}
-			mcpproxy.Check(ctx, client, &rows[i])
+	for i := range rows {
+		if rows[i].Mode != "proxy" || rows[i].Error != "" {
+			continue
 		}
+		client, err := mcpproxy.EnsureDaemon(ctx, p, momBin())
+		if err != nil {
+			rows[i].Error = err.Error()
+			continue
+		}
+		mcpproxy.Check(ctx, client, &rows[i])
 	}
 	failed := false
 	for _, row := range rows {

@@ -96,7 +96,7 @@ After installing the updated binary, review and apply the configuration:
 mom sync --dry-run
 mom sync
 mom mcp login linear-server
-mom mcp status linear-server --check
+mom mcp status linear-server
 ```
 
 `login` opens a browser. `--no-browser` prints the authorization URL instead;
@@ -153,11 +153,10 @@ for each login.
 #### Connection health and limits
 
 `mom doctor` checks configuration drift, not live connectivity.
-`mom mcp status [server] --json` reports locally available credentials without
-network requests or starting the daemon. A Keychain access failure is reported
-as unavailable storage, rather than assumed to mean no login exists.
-`mom mcp status [server] --check --json` starts the daemon if needed, initializes
-a fresh connection, and discovers all tool pages. It does not invoke tools.
+`mom mcp status [server] [--json]` starts the daemon if needed, initializes
+a fresh connection, and discovers all tool pages. It may refresh expired OAuth
+tokens, but does not invoke tools. A Keychain access failure is reported as
+unavailable storage, rather than assumed to mean no login exists.
 Direct servers remain agent-managed and are not probed by this command.
 
 The proxy forwards JSON-RPC messages, including tool metadata, resources,
