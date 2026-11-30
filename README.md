@@ -72,6 +72,111 @@ Secrets are never written to `~/.mom`. Store them in Keychain with
 `mom secret set NAME` and reference them as `${secret:NAME}`; `mom sync`
 fills them in. `mom secret ls` shows which referenced secrets are missing.
 
+### Shared MCP login through mom
+
+For remote Streamable HTTP servers, mom can own the OAuth login and proxy both
+agents' connections. Enable this per server in `~/.mom/mcp/servers.toml`:
+
+```toml
+[servers.linear-server]
+url = "https://mcp.linear.app/mcp"
+proxy = true
+
+[servers.linear-server.oauth]
+scopes = ["read"]
+```
+
+An OAuth table enables mom-owned OAuth. Omit it for public servers or servers
+that use configured headers instead. Scope names are provider-specific; omit
+`scopes` to use the scopes advertised by the provider.
+
+After installing the updated binary, review and apply the configuration:
+
+```sh
+mom sync --dry-run
+mom sync
+mom mcp login linear-server
+mom mcp status linear-server --check
+```
+
+`login` opens a browser. `--no-browser` prints the authorization URL instead;
+the redirect must still reach this machine's loopback callback listener.
+`--json` emits login events, including the authorization URL and final result.
+Reconnect the MCP server in each agent after changing its configuration.
+
+The generated entries keep their original names but launch
+`/absolute/path/to/mom mcp proxy <server>` over stdio. Upstream headers, access
+tokens, and refresh tokens stay with mom; they are not copied into the agents'
+configuration. Native transport or authentication overrides are rejected in
+proxy mode. Remove `proxy = true` and the OAuth table, then run `mom sync`, to
+return to a direct connection.
+
+Mom starts a per-user daemon on demand over a private Unix socket. Each agent
+connection gets a separate upstream MCP session; only credentials and refreshes
+are shared. The daemon exits after ten minutes without active requests. Use
+`mom mcp serve` for foreground diagnostics and `mom mcp stop` before replacing
+the binary or restarting it. Stop disconnects active proxy sessions.
+
+Credentials live in macOS Keychain. Each configured server has one current
+account; authorization is separated by server name, URL, and OAuth settings.
+Refreshes are serialized and rotated credentials are saved before use. A
+connection is pinned to its login generation, so signing into another account
+requires reconnecting the agents. `mom mcp logout <server>` clears mom's local
+credentials; it does not revoke the provider grant or log out the agents'
+independent direct connections. Reconnect agents after login or logout.
+
+#### Providers with pre-registered clients
+
+Linear supports dynamic registration. Providers such as Slack require you to
+create or obtain an OAuth client for mom and get any required workspace
+approval. Configure that client's settings, rather than copying Claude's or
+Codex's refresh tokens:
+
+```toml
+[servers.slack]
+url = "https://mcp.slack.com/mcp"
+proxy = true
+
+[servers.slack.oauth]
+client_id = "YOUR_MOM_CLIENT_ID"
+issuer = "YOUR_PROVIDER_ISSUER"
+callback_port = 8765
+client_secret = "${secret:SLACK_MOM_CLIENT_SECRET}"
+```
+
+Use the issuer published by the provider's authorization-server metadata.
+Register `http://127.0.0.1:8765/callback` as the redirect URI. Store the client
+secret with `mom secret set SLACK_MOM_CLIENT_SECRET`; omit `client_secret` for
+public clients. Without a fixed `callback_port`, mom chooses an available port
+for each login.
+
+#### Connection health and limits
+
+`mom doctor` checks configuration drift, not live connectivity.
+`mom mcp status [server] --json` reports locally available credentials without
+network requests or starting the daemon. A Keychain access failure is reported
+as unavailable storage, rather than assumed to mean no login exists.
+`mom mcp status [server] --check --json` starts the daemon if needed, initializes
+a fresh connection, and discovers all tool pages. It does not invoke tools.
+Direct servers remain agent-managed and are not probed by this command.
+
+The proxy forwards JSON-RPC messages, including tool metadata, resources,
+prompts, pagination, server requests, progress, and cancellation. It supports
+Streamable HTTP with JSON and SSE responses, legacy standalone SSE listening,
+and per-request protocol-version metadata. Supported negotiated versions are
+`2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`. Legacy SSE transport
+URLs and upstream stdio processes stay direct.
+
+A broken stream or missing session requires the agent to reconnect. Mom does
+not replay tool requests, follow upstream MCP redirects, or initiate browser
+login from a tool call. Revoked access or insufficient scope requires an
+explicit login with the appropriate configured scopes. Connections use bearer
+tokens; sender-constrained token schemes are not supported.
+
+Project-scoped MCP discovery and importing MCP definitions from agent plugins
+are separate from this proxy. Only servers in mom's canonical configuration
+are managed.
+
 ## Shared memory
 
 Memories are small markdown files that both agents read and write through
