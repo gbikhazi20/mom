@@ -313,15 +313,30 @@ func TestRelayRestartsStoppedDaemon(t *testing.T) {
 		writeJSON(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, msg.ID))
 	}))
 	t.Cleanup(upstream.Close)
-	client, endpoint, d := testDaemon(t, upstream.URL)
+	_, endpoint, d := testDaemon(t, upstream.URL)
+	// Without keep-alives every request dials, so none can reach the stopped
+	// daemon over a connection it is still draining.
+	client := LocalClient(d.Paths.MCPSocket)
+	client.Transport.(*http.Transport).DisableKeepAlives = true
 	var restarts atomic.Int64
-	ensure := func(ctx context.Context) error {
+	ensure := func(context.Context) error {
 		restarts.Add(1)
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- NewDaemon(d.Paths, d.Store).Serve(ctx) }()
-		t.Cleanup(func() { cancel(); <-done })
-		return waitReachable(d.Paths.MCPSocket, true)
+		// Like EnsureDaemon, start again if the stopping daemon still held the lock.
+		for range 50 {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- NewDaemon(d.Paths, d.Store).Serve(ctx) }()
+			select {
+			case <-done:
+				cancel()
+				time.Sleep(10 * time.Millisecond)
+				continue
+			case <-time.After(100 * time.Millisecond):
+			}
+			t.Cleanup(func() { cancel(); <-done })
+			return waitReachable(d.Paths.MCPSocket, true)
+		}
+		return fmt.Errorf("daemon did not start")
 	}
 	input, w := io.Pipe()
 	out, output := io.Pipe()

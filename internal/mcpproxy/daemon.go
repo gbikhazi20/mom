@@ -291,13 +291,21 @@ func EnsureDaemon(ctx context.Context, paths env.Paths, executable string) (*htt
 			}
 		}
 	}
-	cmd := exec.Command(executable, "mcp", "serve")
-	cmd.Env = append(os.Environ(), "MOM_HOME="+paths.Home)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start MCP daemon: %w", err)
+	start := func() (<-chan struct{}, error) {
+		cmd := exec.Command(executable, "mcp", "serve")
+		cmd.Env = append(os.Environ(), "MOM_HOME="+paths.Home)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			return nil, fmt.Errorf("start MCP daemon: %w", err)
+		}
+		exited := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(exited) }()
+		return exited, nil
 	}
-	go func() { _ = cmd.Wait() }()
+	exited, err := start()
+	if err != nil {
+		return nil, err
+	}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	deadline := time.NewTimer(5 * time.Second)
@@ -308,6 +316,18 @@ func EnsureDaemon(ctx context.Context, paths env.Paths, executable string) (*htt
 			return nil, ctx.Err()
 		case <-deadline.C:
 			return nil, errors.New("MCP daemon did not start; run mom mcp serve to inspect the error")
+		case <-exited:
+			// A stopping daemon removes its socket before releasing its lock, so
+			// a daemon started in between exits at once. Start it again.
+			if _, current := health(); current {
+				return client, nil
+			}
+			if !sleep(ctx, 100*time.Millisecond) {
+				return nil, ctx.Err()
+			}
+			if exited, err = start(); err != nil {
+				return nil, err
+			}
 		case <-tick.C:
 			if _, current := health(); current {
 				return client, nil
