@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,19 +27,47 @@ import (
 const cleanupTimeout = 2 * time.Second
 const daemonProtocol = "1"
 
+// drainTimeout is how long a stopping daemon lets running requests finish.
+var drainTimeout = 30 * time.Second
+
 type Daemon struct {
 	Paths env.Paths
 	Store secrets.Store
 	HTTP  *http.Client
+	// Build identifies the binary this daemon runs, so EnsureDaemon can replace
+	// a daemon left over from an older build.
+	Build string
 	auth  *credentials
-	stop  context.CancelFunc
+	// stop starts a graceful shutdown; streams is cancelled to end the
+	// standalone event streams, which never finish on their own.
+	stop    func()
+	streams context.Context
 }
 
 func NewDaemon(paths env.Paths, store secrets.Store) *Daemon {
+	// No ResponseHeaderTimeout: a server answering with plain JSON sends no
+	// headers until the tool finishes, which can take minutes. The agent owns
+	// request timeouts and cancels through notifications/cancelled.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = 45 * time.Second
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Daemon{Paths: paths, Store: store, HTTP: client, auth: newCredentials(paths, store)}
+	var build string
+	if exe, err := os.Executable(); err == nil {
+		build = buildID(exe)
+	}
+	return &Daemon{Paths: paths, Store: store, HTTP: client, Build: build, auth: newCredentials(paths, store)}
+}
+
+// buildID identifies a mom binary by its resolved path's size and modification
+// time, which change on every rebuild.
+func buildID(executable string) string {
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	info, err := os.Stat(executable)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano())
 }
 
 func (d *Daemon) server(name string) (mcp.Server, error) {
@@ -64,7 +94,7 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/health" && r.Method == "GET" {
-		_ = json.NewEncoder(w).Encode(map[string]string{"protocol": daemonProtocol})
+		_ = json.NewEncoder(w).Encode(map[string]string{"protocol": daemonProtocol, "build": d.Build})
 		return
 	}
 	if r.URL.Path == "/stop" && r.Method == "POST" && d.stop != nil {
@@ -110,6 +140,12 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "OAuth credentials unavailable; run mom mcp login "+name, 401)
 			return
 		}
+		if r.Method == "GET" && d.streams != nil {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			defer context.AfterFunc(d.streams, cancel)()
+			r = r.WithContext(ctx)
+		}
 		target, _ := url.Parse(s.URL)
 		proxy := &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
@@ -147,9 +183,12 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) Serve(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	d.stop = cancel
+	retire := make(chan struct{})
+	var once sync.Once
+	d.stop = func() { once.Do(func() { close(retire) }) }
+	streams, endStreams := context.WithCancel(context.Background())
+	defer endStreams()
+	d.streams = streams
 	var listener net.Listener
 	p := plan.Plan{}
 	p.Add(plan.Action{Op: plan.OpListenUnix, Path: d.Paths.MCPSocket})
@@ -165,29 +204,41 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		defer func() { active.Add(-1); last.Store(time.Now().Unix()) }()
 		d.ServeHTTP(w, r)
 	})
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
-	done := make(chan struct{})
-	defer close(done)
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	served := make(chan struct{})
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
+		defer server.Close()
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
 		for {
 			select {
-			case <-done:
+			case <-served:
 				return
 			case <-ctx.Done():
-				_ = server.Close()
+				return
+			case <-retire:
+				// Stop taking connections first, so relays whose event streams end
+				// reconnect to the daemon that replaces this one. Running requests
+				// get drainTimeout to finish.
+				listener.Close()
+				endStreams()
+				drain, cancel := context.WithTimeout(context.Background(), drainTimeout)
+				_ = server.Shutdown(drain)
+				cancel()
 				return
 			case <-tick.C:
 				if active.Load() == 0 && time.Now().Unix()-last.Load() > 600 {
-					_ = server.Close()
 					return
 				}
 			}
 		}
 	}()
 	err := server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
+	close(served)
+	<-stopped
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		return nil
 	}
 	return err
@@ -201,24 +252,44 @@ func LocalClient(socket string) *http.Client {
 	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+// EnsureDaemon returns a client for a running daemon built from executable,
+// starting one if needed. A daemon from another build is stopped gracefully and
+// replaced; its running requests finish while relays reconnect to the new one.
 func EnsureDaemon(ctx context.Context, paths env.Paths, executable string) (*http.Client, error) {
 	client := LocalClient(paths.MCPSocket)
-	check := func() bool {
+	want := buildID(executable)
+	health := func() (reachable, current bool) {
 		probe, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(probe, "GET", "http://mom/health", nil)
 		resp, err := client.Do(req)
 		if err != nil {
-			return false
+			return false, false
 		}
 		defer resp.Body.Close()
 		var health struct {
 			Protocol string `json:"protocol"`
+			Build    string `json:"build"`
 		}
-		return resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&health) == nil && health.Protocol == daemonProtocol
+		if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&health) != nil {
+			return true, false
+		}
+		return true, health.Protocol == daemonProtocol && (want == "" || health.Build == want)
 	}
-	if check() {
+	reachable, current := health()
+	if current {
 		return client, nil
+	}
+	if reachable {
+		_ = Stop(ctx, paths.MCPSocket)
+		for range 40 {
+			if reachable, _ := health(); !reachable {
+				break
+			}
+			if !sleep(ctx, 50*time.Millisecond) {
+				return nil, ctx.Err()
+			}
+		}
 	}
 	cmd := exec.Command(executable, "mcp", "serve")
 	cmd.Env = append(os.Environ(), "MOM_HOME="+paths.Home)
@@ -238,7 +309,7 @@ func EnsureDaemon(ctx context.Context, paths env.Paths, executable string) (*htt
 		case <-deadline.C:
 			return nil, errors.New("MCP daemon did not start; run mom mcp serve to inspect the error")
 		case <-tick.C:
-			if check() {
+			if _, current := health(); current {
 				return client, nil
 			}
 		}

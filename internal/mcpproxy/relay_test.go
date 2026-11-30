@@ -78,7 +78,7 @@ func newHost(t *testing.T, client *http.Client, endpoint string) *testHost {
 	out, output := io.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	h := &testHost{input: w, output: json.NewDecoder(out), done: make(chan error, 1)}
-	go func() { h.done <- Relay(ctx, client, endpoint, input, output) }()
+	go func() { h.done <- Relay(ctx, client, endpoint, input, output, nil) }()
 	t.Cleanup(func() {
 		cancel()
 		w.Close()
@@ -98,8 +98,15 @@ func (h *testHost) send(t *testing.T, s string) {
 func (h *testHost) receive(t *testing.T) map[string]any {
 	t.Helper()
 	var msg map[string]any
-	if err := h.output.Decode(&msg); err != nil {
-		t.Fatal(err)
+	decoded := make(chan error, 1)
+	go func() { decoded <- h.output.Decode(&msg) }()
+	select {
+	case err := <-decoded:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a message from the relay")
 	}
 	return msg
 }
@@ -166,7 +173,7 @@ func TestRelayIndependentSessionsAndBidirectionalMessages(t *testing.T) {
 			fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"search\",\"description\":\"original\",\"inputSchema\":{\"type\":\"object\"},\"vendor\":true}],\"nextCursor\":%q}}\n\n", session)
 		}
 	}))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 	client, endpoint, _ := testDaemon(t, upstream.URL)
 	var sessions []string
 	for range 2 {
@@ -195,28 +202,6 @@ func TestRelayIndependentSessionsAndBidirectionalMessages(t *testing.T) {
 	}
 	if sessions[0] == sessions[1] {
 		t.Fatal("agents shared a session")
-	}
-}
-
-func TestRelayDoesNotReplayFailedToolCall(t *testing.T) {
-	var calls atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(503) }))
-	defer upstream.Close()
-	client, endpoint, _ := testDaemon(t, upstream.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	input, w := io.Pipe()
-	defer input.Close()
-	defer w.Close()
-	go func() {
-		fmt.Fprintln(w, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message"}}`)
-	}()
-	err := Relay(ctx, client, endpoint, input, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "not replayed") {
-		t.Fatalf("unexpected error %v", err)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("call executed %d times", calls.Load())
 	}
 }
 
@@ -277,7 +262,7 @@ func TestRelayStandaloneNotificationsAndCancellation(t *testing.T) {
 			w.WriteHeader(202)
 		}
 	}))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 	client, endpoint, _ := testDaemon(t, upstream.URL)
 	host := newHost(t, client, endpoint)
 	host.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)

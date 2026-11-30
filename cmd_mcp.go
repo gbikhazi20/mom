@@ -92,7 +92,11 @@ func runMCPCommand(p env.Paths, args []string) int {
 	if err == nil {
 		switch args[0] {
 		case "proxy":
-			err = mcpproxy.Relay(ctx, client, "http://mom/mcp/"+url.PathEscape(name), os.Stdin, os.Stdout)
+			restart := func(ctx context.Context) error {
+				_, err := mcpproxy.EnsureDaemon(ctx, p, momBin())
+				return err
+			}
+			err = mcpproxy.Relay(ctx, client, "http://mom/mcp/"+url.PathEscape(name), os.Stdin, os.Stdout, restart)
 		case "login":
 			err = mcpproxy.Login(ctx, client, name, func(u string) error {
 				if *asJSON {

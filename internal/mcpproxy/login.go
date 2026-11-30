@@ -110,8 +110,8 @@ func (c *credentials) login(ctx context.Context, name string, s mcp.Server, show
 	if err != nil {
 		return errors.New("could not reach MCP server for OAuth discovery")
 	}
+	defer drainClose(resp)
 	if resp.StatusCode != 401 && resp.StatusCode != 403 {
-		drainClose(resp)
 		return errors.New("MCP server did not return an OAuth challenge; verify its URL and authentication settings")
 	}
 	if err := handler.Authorize(ctx, req, resp); err != nil {

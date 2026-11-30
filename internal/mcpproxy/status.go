@@ -73,7 +73,7 @@ func Check(ctx context.Context, client *http.Client, row *Status) {
 	reader, output := io.Pipe()
 	done := make(chan struct{})
 	go func() {
-		err := Relay(ctx, client, "http://mom/mcp/"+url.PathEscape(row.Name), input, output)
+		err := Relay(ctx, client, "http://mom/mcp/"+url.PathEscape(row.Name), input, output, nil)
 		output.CloseWithError(err)
 		close(done)
 	}()
@@ -103,6 +103,12 @@ func Check(ctx context.Context, client *http.Client, row *Status) {
 				continue
 			}
 			if len(message.Error) > 0 {
+				var rpc struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(message.Error, &rpc) == nil && rpc.Message != "" {
+					return nil, errors.New(rpc.Message)
+				}
 				return nil, errors.New("MCP health-check request was rejected")
 			}
 			if len(message.Result) == 0 {
