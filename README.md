@@ -113,12 +113,17 @@ return to a direct connection.
 
 Mom starts a per-user daemon on demand over a private Unix socket. Each agent
 connection gets a separate upstream MCP session; only credentials and refreshes
-are shared. The daemon exits after ten minutes without active requests. Use
-`mom mcp serve` for foreground diagnostics and `mom mcp stop` before replacing
-the binary or restarting it. Stop disconnects active proxy sessions.
+are shared. The daemon exits after ten minutes without active requests, and
+the next request from an agent starts it again. After you rebuild mom, the next
+proxy or status command replaces a daemon from the older build: it stops taking
+connections, lets running requests finish for up to 30 seconds, and agents
+reconnect to the new daemon on their own. `mom mcp stop` does the same graceful
+stop. Use `mom mcp serve` for foreground diagnostics.
 
 Credentials live in macOS Keychain. Each configured server has one current
-account; authorization is separated by server name, URL, and OAuth settings.
+account; authorization is separated by server name, URL, issuer, and client ID.
+Rotating a client secret keeps the login; changing scopes requires logging in
+again.
 Refreshes are serialized and rotated credentials are saved before use. A
 connection is pinned to its login generation, so signing into another account
 requires reconnecting the agents. `mom mcp logout <server>` clears mom's local
@@ -211,8 +216,13 @@ and per-request protocol-version metadata. Supported negotiated versions are
 `2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`. Legacy SSE transport
 URLs and upstream stdio processes stay direct.
 
-A broken stream or missing session requires the agent to reconnect. Mom does
-not replay tool requests, follow upstream MCP redirects, or initiate browser
+Upstream failures don't disconnect the agent. A failed request gets a JSON-RPC
+error (the server's own, when it sent one) and later requests still work. Event
+streams that drop are reopened, resuming with `Last-Event-ID` when the server
+sends event ids. When a session expires (HTTP 404), mom opens a new one by
+replaying the agent's initialize and retries the request, which the server never
+processed. Mom does not otherwise replay tool requests, follow upstream MCP
+redirects, or initiate browser
 login from a tool call. Revoked access or insufficient scope requires an
 explicit login with the appropriate configured scopes. Connections use bearer
 tokens; sender-constrained token schemes are not supported.
