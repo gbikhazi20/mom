@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var ErrNotFound = errors.New("secret not found")
@@ -32,10 +33,18 @@ func Default() Store {
 
 // Keychain uses the `security` CLI, so no cgo and no extra permissions
 // prompt: items it creates are readable by it without a dialog.
-type Keychain struct{ Service string }
+type Keychain struct {
+	Service string
+	// File is a keychain file to use instead of the default search list (tests).
+	File string
+}
 
 func (k Keychain) Get(name string) (string, error) {
-	out, err := exec.Command("security", "find-generic-password", "-s", k.Service, "-a", name, "-w").Output()
+	args := []string{"find-generic-password", "-s", k.Service, "-a", name, "-w"}
+	if k.File != "" {
+		args = append(args, k.File)
+	}
+	out, err := exec.Command("security", args...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 44 {
@@ -46,12 +55,31 @@ func (k Keychain) Get(name string) (string, error) {
 	return strings.TrimRight(string(out), "\n"), nil
 }
 
+// Set passes the value to `security -i` on stdin, never as an argument, so it
+// can't be read from the process table.
 func (k Keychain) Set(name, value string) error {
-	out, err := exec.Command("security", "add-generic-password", "-U", "-s", k.Service, "-a", name, "-w", value).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("keychain: %v: %s", err, out)
+	if strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%s: value contains control characters, which the Keychain CLI can't store", name)
+	}
+	command := "add-generic-password -U -s " + interactiveQuote(k.Service) + " -a " + interactiveQuote(name) + " -w " + interactiveQuote(value)
+	if k.File != "" {
+		command += " " + interactiveQuote(k.File)
+	}
+	cmd := exec.Command("security", "-i")
+	cmd.Stdin = strings.NewReader(command + "\n")
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: Keychain write failed: %v", name, err)
+	}
+	// security -i exits 0 even when the command fails, so confirm the write.
+	if got, err := k.Get(name); err != nil || got != value {
+		return fmt.Errorf("%s: Keychain write failed", name)
 	}
 	return nil
+}
+
+// interactiveQuote quotes one argument for a `security -i` command line.
+func interactiveQuote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
 type FileStore struct{ Path string }
