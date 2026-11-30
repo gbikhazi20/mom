@@ -111,7 +111,7 @@ func withProtocol(text string) string {
 }
 
 func editJSON(pl *plan.Plan, path string, edit func(o *ojson.Object, why *[]string)) {
-	cur, err := os.ReadFile(path)
+	cur, index, err := plannedJSON(pl, path)
 	if err != nil && !os.IsNotExist(err) {
 		pl.Problem(path, err.Error(), "")
 		return
@@ -126,7 +126,23 @@ func editJSON(pl *plan.Plan, path string, edit func(o *ojson.Object, why *[]stri
 	if len(why) == 0 {
 		return
 	}
+	if index >= 0 {
+		pl.Actions[index].Content = string(ojson.Encode(o))
+		pl.Actions[index].Reason += "; " + strings.Join(why, "; ")
+		return
+	}
 	pl.Add(plan.Action{Op: plan.OpReplace, Path: path, Content: string(ojson.Encode(o)), Reason: strings.Join(why, "; ")})
+}
+
+func plannedJSON(pl *plan.Plan, path string) ([]byte, int, error) {
+	for i := len(pl.Actions) - 1; i >= 0; i-- {
+		a := pl.Actions[i]
+		if a.Path == path && (a.Op == plan.OpReplace || a.Op == plan.OpState || a.Op == plan.OpWrite) {
+			return []byte(a.Content), i, nil
+		}
+	}
+	b, err := os.ReadFile(path)
+	return b, -1, err
 }
 
 // addHook ensures hooks.<event> runs cmd, updating an older mom hook in

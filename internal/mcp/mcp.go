@@ -31,16 +31,17 @@ type Ignore struct {
 }
 
 type Server struct {
-	Proxy     bool              `toml:"proxy,omitempty"`
-	OAuth     *OAuthConfig      `toml:"oauth,omitempty"`
-	Transport string            `toml:"transport,omitempty"` // stdio | http | sse; inferred if empty
-	Command   string            `toml:"command,omitempty"`
-	Args      []string          `toml:"args,omitempty"`
-	Env       map[string]string `toml:"env,omitempty"`
-	Cwd       string            `toml:"cwd,omitempty"`
-	URL       string            `toml:"url,omitempty"`
-	Headers   map[string]string `toml:"headers,omitempty"`
-	Only      string            `toml:"only,omitempty"` // "claude" or "codex"
+	ReplacesClaudeAI []string          `toml:"replaces_claude_ai,omitempty"`
+	Proxy            bool              `toml:"proxy,omitempty"`
+	OAuth            *OAuthConfig      `toml:"oauth,omitempty"`
+	Transport        string            `toml:"transport,omitempty"` // stdio | http | sse; inferred if empty
+	Command          string            `toml:"command,omitempty"`
+	Args             []string          `toml:"args,omitempty"`
+	Env              map[string]string `toml:"env,omitempty"`
+	Cwd              string            `toml:"cwd,omitempty"`
+	URL              string            `toml:"url,omitempty"`
+	Headers          map[string]string `toml:"headers,omitempty"`
+	Only             string            `toml:"only,omitempty"` // "claude" or "codex"
 	// Extra native keys merged into one agent's entry as-is.
 	Claude map[string]any `toml:"claude,omitempty"`
 	Codex  map[string]any `toml:"codex,omitempty"`

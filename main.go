@@ -21,7 +21,7 @@ const usage = `mom keeps Claude Code and Codex in sync from ~/.mom.
 
 Usage:
   mom init   [--apply] [--json]          set up ~/.mom and import existing config (dry run unless --apply)
-  mom sync   [--dry-run] [--force] [--json]  link everything in ~/.mom into both agents
+  mom sync   [--dry-run] [--force] [--review-connectors] [--json]  sync shared configuration
   mom doctor [--all] [--json]            show drift, conflicts, and unmanaged config (exit 1 if action needed)
   mom adopt  <path> [--dry-run] [--json] make an agent's diverged copy the canonical one
   mom mem ...                            shared memory (see: mom mem help)
@@ -82,11 +82,12 @@ func runtime() plan.Runtime {
 	return plan.Runtime{Secrets: secrets.Default(), ClaudeBin: os.Getenv("MOM_CLAUDE_BIN")}
 }
 
-func syncPlan(p env.Paths, force bool) plan.Plan {
+func syncPlanWithConnectorDecisions(p env.Paths, force bool, decisions map[string]bool, review bool) (plan.Plan, []mom.ConnectorProposal) {
 	pl := mom.SyncPlan(p, force)
 	pl.Extend(mom.MCPSyncPlan(p, secrets.Default()))
 	pl.Extend(mom.IntegrationPlan(p, momBin()))
-	return pl
+	pending := mom.AddConnectorPlan(p, &pl, decisions, review)
+	return pl, pending
 }
 
 // momBin is this binary's real path, used in hooks so they work even when
@@ -127,7 +128,7 @@ func runInit(p env.Paths, args []string) int {
 	if err != nil {
 		return report(p, *asJSON, "import", imp, backup1, err)
 	}
-	sync := syncPlan(p, false)
+	sync := interactiveSyncPlan(p, false, false, *asJSON)
 	backup2, err := sync.Apply(p, runtime())
 	if *asJSON {
 		return emit(map[string]any{"applied": err == nil, "import": imp, "sync": sync,
@@ -150,6 +151,7 @@ func runSync(p env.Paths, args []string) int {
 	dry := fs.Bool("dry-run", false, "show what would change")
 	force := fs.Bool("force", false, "on conflict, back up the agent's copy and use ~/.mom")
 	asJSON := fs.Bool("json", false, "JSON output")
+	review := fs.Bool("review-connectors", false, "reconsider declined connector replacements")
 	fs.Parse(args)
 
 	if !mom.Initialized(p) {
@@ -158,7 +160,7 @@ func runSync(p env.Paths, args []string) int {
 		}
 		fail(fmt.Errorf("~/.mom isn't set up yet; run `mom init`"))
 	}
-	pl := syncPlan(p, *force)
+	pl, _ := syncPlanWithConnectorDecisions(p, *force, nil, *review)
 	if *dry {
 		if *asJSON {
 			return emit(map[string]any{"applied": false, "sync": pl})
@@ -166,6 +168,7 @@ func runSync(p env.Paths, args []string) int {
 		pl.Print(os.Stdout, p)
 		return 0
 	}
+	pl = interactiveSyncPlan(p, *force, *review, *asJSON)
 	backup, err := pl.Apply(p, runtime())
 	return report(p, *asJSON, "sync", pl, backup, err)
 }
@@ -180,6 +183,7 @@ func runDoctor(p env.Paths, args []string) int {
 	if mom.Initialized(p) {
 		findings = append(findings, mom.MCPDoctor(p, secrets.Default())...)
 		findings = append(findings, mom.IntegrationDoctor(p, momBin())...)
+		findings = append(findings, mom.ConnectorDoctor(p)...)
 	}
 	healthy := mom.Healthy(findings)
 	if *asJSON {

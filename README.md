@@ -150,6 +150,51 @@ secret with `mom secret set SLACK_MOM_CLIENT_SECRET`; omit `client_secret` for
 public clients. Without a fixed `callback_port`, mom chooses an available port
 for each login.
 
+#### Replacing imported Claude connectors
+
+Claude Code can also import connectors from claude.ai. To propose replacing one
+with a mom proxy, add an explicit mapping to the existing server table, before
+any nested OAuth table:
+
+```toml
+[servers.linear-server]
+url = "https://mcp.linear.app/mcp"
+proxy = true
+replaces_claude_ai = ["claude.ai Linear"]
+```
+
+Use the exact connector display name shown by Claude Code's `/mcp` menu. Mom
+does not guess mappings from similar names or fetch your cloud connector list.
+This setting declares a possible duplicate to review; it is not approval to
+disable it.
+
+An interactive `mom sync` shows the exact connector rule and settings file,
+then asks for approval for each connector. Approval adds an exact `serverName`
+entry to `deniedMcpServers` in `~/.claude/settings.json`. This suppresses the
+imported connector in terminal Claude Code across projects, while preserving
+the local mom proxy and the connection in claude.ai. Desktop-delivered,
+in-process connectors are outside this setting's control.
+Restart Claude Code after applying a replacement and verify the entries in `/mcp`.
+
+Mom remembers both approval and decline. Ordinary syncs maintain an approved
+rule without asking again and leave declined replacements alone. Run
+`mom sync --review-connectors` interactively to reconsider declined proposals.
+Consent is tied to the proxy name, upstream URL, and connector display name;
+new targets need new approval.
+
+Dry runs never ask or record decisions. JSON output and noninteractive syncs
+report pending approval and leave unapproved connectors untouched; an applied
+sync exits with status 1 while approval is outstanding. `--force` does not
+approve connector changes. Other independent sync work can still be applied.
+
+Removing the mapping, disabling proxy mode, or making the server Codex-only
+withdraws the replacement on the next sync. Mom removes only exact deny rules
+it added and forgets the withdrawn consent. Pre-existing user rules and
+unrelated settings remain intact. Already disabled connectors require no new
+suppression and are not claimed as mom-owned. `mom doctor` reports outstanding
+approval, drift in approved rules, and exact user-level name denies that block
+the managed proxy; it never changes these policies.
+
 #### Connection health and limits
 
 `mom doctor` checks configuration drift, not live connectivity.

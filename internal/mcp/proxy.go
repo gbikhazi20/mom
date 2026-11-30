@@ -12,6 +12,11 @@ func (s Server) ValidateProxy() error {
 	if !s.Proxy {
 		return nil
 	}
+	for _, name := range s.ReplacesClaudeAI {
+		if !strings.HasPrefix(name, "claude.ai ") || strings.TrimSpace(name) != name || strings.TrimSpace(strings.TrimPrefix(name, "claude.ai ")) == "" {
+			return fmt.Errorf("replaces_claude_ai requires exact claude.ai connector display names")
+		}
+	}
 	if s.Kind() != "http" || s.Command != "" || len(s.Args) != 0 || len(s.Env) != 0 || s.Cwd != "" {
 		return fmt.Errorf("proxy requires a Streamable HTTP URL without stdio settings")
 	}

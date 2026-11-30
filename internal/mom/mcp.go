@@ -17,15 +17,22 @@ import (
 // state is mom's private record of what it wrote, so it can remove servers
 // that were deleted from servers.toml without touching ones it never owned.
 type state struct {
-	ClaudeMCP []string `json:"claude_mcp"`
+	ClaudeMCP          []string                     `json:"claude_mcp"`
+	ConnectorApprovals map[string]ConnectorApproval `json:"claude_connector_approvals,omitempty"`
+	ConnectorDenials   []string                     `json:"claude_connector_denials,omitempty"`
 }
 
-func loadState(p env.Paths) state {
+func loadState(p env.Paths) (state, error) {
 	var s state
-	if b, err := os.ReadFile(p.StateFile); err == nil {
-		json.Unmarshal(b, &s)
+	b, err := os.ReadFile(p.StateFile)
+	if os.IsNotExist(err) {
+		return s, nil
 	}
-	return s
+	if err != nil {
+		return s, err
+	}
+	err = json.Unmarshal(b, &s)
+	return s, err
 }
 
 // MCPImportPlan creates (or extends) servers.toml from both agents' current
@@ -169,6 +176,11 @@ func MCPSyncPlan(p env.Paths, store secrets.Store) plan.Plan {
 }
 
 func syncClaudeMCP(p env.Paths, canon *mcp.File, resolved map[string]mcp.Server, unresolved map[string]bool, pl *plan.Plan) {
+	current, err := loadState(p)
+	if err != nil {
+		pl.Problem(p.StateFile, "cannot read ownership state: "+err.Error(), "restore a valid state file before syncing")
+		return
+	}
 	native, err := mcp.ReadClaude(p.ClaudeJSON)
 	if err != nil {
 		pl.Problem(p.ClaudeJSON, "can't read: "+err.Error(), "")
@@ -199,13 +211,14 @@ func syncClaudeMCP(p env.Paths, canon *mcp.File, resolved map[string]mcp.Server,
 		pl.Add(plan.Action{Op: plan.OpClaudeMCPAdd, Path: name, Content: string(b), Reason: reason})
 	}
 	want := set(managed)
-	for _, name := range loadState(p).ClaudeMCP {
+	for _, name := range current.ClaudeMCP {
 		if _, inNative := native[name]; inNative && !want[name] {
 			pl.Add(plan.Action{Op: plan.OpClaudeMCPRemove, Path: name, Reason: name + ": removed from servers.toml"})
 		}
 	}
-	if !equalStrings(loadState(p).ClaudeMCP, managed) {
-		b, _ := json.MarshalIndent(state{ClaudeMCP: managed}, "", "  ")
+	if !equalStrings(current.ClaudeMCP, managed) {
+		current.ClaudeMCP = managed
+		b, _ := json.MarshalIndent(current, "", "  ")
 		pl.Add(plan.Action{Op: plan.OpState, Path: p.StateFile, Content: string(b) + "\n", Reason: "record servers mom manages in Claude"})
 	}
 }
