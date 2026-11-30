@@ -6,6 +6,7 @@ package plan
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,7 +31,9 @@ const (
 	OpReplace Op = "replace" // back up a copy of Path, then write Content atomically
 	OpState   Op = "state"   // overwrite mom's own state file with Content
 
-	OpSecretSet       Op = "secret"            // store Content under name Path
+	OpSecretSet       Op = "secret" // store Content under name Path
+	OpPrivateDir      Op = "private-dir"
+	OpListenUnix      Op = "listen-unix"
 	OpClaudeMCPAdd    Op = "claude-mcp-add"    // `claude mcp add-json -s user Path Content`
 	OpClaudeMCPRemove Op = "claude-mcp-remove" // `claude mcp remove -s user Path`
 )
@@ -41,6 +44,7 @@ type Runtime struct {
 		Set(name, value string) error
 	}
 	ClaudeBin string // defaults to "claude"
+	Listener  *net.Listener
 }
 
 type Action struct {
@@ -119,6 +123,17 @@ func apply(a Action, paths env.Paths, rt Runtime, backupRoot string) error {
 		return filepath.Join(backupRoot, strings.TrimPrefix(paths.Short(path), "~/"))
 	}
 	switch a.Op {
+	case OpPrivateDir:
+		return privateDir(a.Path)
+	case OpListenUnix:
+		if rt.Listener == nil {
+			return fmt.Errorf("no listener destination")
+		}
+		listener, err := listenUnix(a.Path)
+		if err == nil {
+			*rt.Listener = listener
+		}
+		return err
 	case OpMkdir:
 		return os.MkdirAll(a.Path, 0o755)
 	case OpWrite:

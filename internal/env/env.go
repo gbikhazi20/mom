@@ -23,6 +23,7 @@ type Paths struct {
 	StateDir     string // .state/ (gitignored)
 	StateFile    string // .state/state.json
 	BackupsDir   string
+	MCPSocket    string
 
 	// Claude Code.
 	Claude         string
@@ -76,6 +77,7 @@ func ForHome(home string) Paths {
 		StateDir:     state,
 		StateFile:    filepath.Join(state, "state.json"),
 		BackupsDir:   filepath.Join(state, "backups"),
+		MCPSocket:    filepath.Join(state, "mcp", "daemon.sock"),
 
 		Claude:         claude,
 		ClaudeMD:       filepath.Join(claude, "CLAUDE.md"),

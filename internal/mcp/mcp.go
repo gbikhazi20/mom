@@ -31,6 +31,8 @@ type Ignore struct {
 }
 
 type Server struct {
+	Proxy     bool              `toml:"proxy,omitempty"`
+	OAuth     *OAuthConfig      `toml:"oauth,omitempty"`
 	Transport string            `toml:"transport,omitempty"` // stdio | http | sse; inferred if empty
 	Command   string            `toml:"command,omitempty"`
 	Args      []string          `toml:"args,omitempty"`
@@ -42,6 +44,14 @@ type Server struct {
 	// Extra native keys merged into one agent's entry as-is.
 	Claude map[string]any `toml:"claude,omitempty"`
 	Codex  map[string]any `toml:"codex,omitempty"`
+}
+
+type OAuthConfig struct {
+	ClientID     string   `toml:"client_id,omitempty"`
+	ClientSecret string   `toml:"client_secret,omitempty"`
+	Issuer       string   `toml:"issuer,omitempty"`
+	CallbackPort int      `toml:"callback_port,omitempty"`
+	Scopes       []string `toml:"scopes,omitempty"`
 }
 
 func (s Server) Kind() string {
@@ -124,6 +134,11 @@ func (s Server) Resolved(store secrets.Store) (Server, error) {
 		}
 	}
 	r.Env, r.Headers = expMap(s.Env, exp), expMap(s.Headers, exp)
+	if s.OAuth != nil {
+		o := *s.OAuth
+		o.ClientSecret = exp(o.ClientSecret)
+		r.OAuth = &o
+	}
 	return r, firstErr
 }
 
@@ -145,6 +160,9 @@ func (s Server) SecretRefs() []string {
 	add(s.Command)
 	add(s.URL)
 	add(s.Cwd)
+	if s.OAuth != nil {
+		add(s.OAuth.ClientSecret)
+	}
 	for _, a := range s.Args {
 		add(a)
 	}

@@ -37,7 +37,11 @@ type Keychain struct{ Service string }
 func (k Keychain) Get(name string) (string, error) {
 	out, err := exec.Command("security", "find-generic-password", "-s", k.Service, "-a", name, "-w").Output()
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", name, ErrNotFound)
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 44 {
+			return "", fmt.Errorf("%s: %w", name, ErrNotFound)
+		}
+		return "", fmt.Errorf("%s: Keychain access failed", name)
 	}
 	return strings.TrimRight(string(out), "\n"), nil
 }
