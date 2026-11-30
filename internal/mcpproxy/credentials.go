@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gbikhazi20/mom/internal/env"
 	"github.com/gbikhazi20/mom/internal/mcp"
@@ -48,14 +49,14 @@ type credentials struct {
 }
 
 func newCredentials(paths env.Paths, store secrets.Store) *credentials {
-	return &credentials{paths: paths, store: store, client: &http.Client{Timeout: 45e9, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, entries: make(map[string]*credentialEntry)}
+	return &credentials{paths: paths, store: store, client: &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, entries: make(map[string]*credentialEntry)}
 }
 
-func credentialKey(name string, s mcp.Server) string {
+func credentialKey(root, name string, s mcp.Server) string {
 	b, _ := json.Marshal(struct {
-		Name, URL string
-		OAuth     *mcp.OAuthConfig
-	}{name, s.URL, s.OAuth})
+		Root, Name, URL string
+		OAuth           *mcp.OAuthConfig
+	}{root, name, s.URL, s.OAuth})
 	return fmt.Sprintf("mcp-oauth-%x", sha256.Sum256(b))
 }
 
@@ -113,16 +114,11 @@ func (c *credentials) save(key string, record *credentialRecord) error {
 
 type grant struct{ token, generation string }
 
-func (c *credentials) token(ctx context.Context, name string, s mcp.Server) (string, error) {
-	g, err := c.grant(ctx, name, s, "")
-	return g.token, err
-}
-
 func (c *credentials) grant(ctx context.Context, name string, s mcp.Server, expected string) (grant, error) {
 	if s.OAuth == nil {
 		return grant{}, nil
 	}
-	key := credentialKey(name, s)
+	key := credentialKey(c.paths.Root, name, s)
 	e := c.entry(key)
 	if err := e.acquire(ctx); err != nil {
 		return grant{}, err
@@ -134,15 +130,15 @@ func (c *credentials) grant(ctx context.Context, name string, s mcp.Server, expe
 	if e.record == nil {
 		return grant{}, errors.New("login required")
 	}
+	if e.record.Generation == "" {
+		e.record.Generation = rand.Text()
+		e.dirty = true
+	}
 	if e.dirty {
 		if err := c.save(key, e.record); err != nil {
 			return grant{}, err
 		}
 		e.dirty = false
-	}
-	if e.record.Generation == "" {
-		e.record.Generation = rand.Text()
-		e.dirty = true
 	}
 	if expected != "" && expected != e.record.Generation {
 		return grant{}, errors.New("OAuth account changed; reconnect the agent")
@@ -168,7 +164,7 @@ func (c *credentials) logout(ctx context.Context, name string, s mcp.Server) err
 	if s.OAuth == nil {
 		return errors.New("server does not use mom OAuth")
 	}
-	key := credentialKey(name, s)
+	key := credentialKey(c.paths.Root, name, s)
 	e := c.entry(key)
 	if err := e.acquire(ctx); err != nil {
 		return err
@@ -187,7 +183,7 @@ func (c *credentials) status(ctx context.Context, name string, s mcp.Server) str
 	if s.OAuth == nil {
 		return "not_required"
 	}
-	key := credentialKey(name, s)
+	key := credentialKey(c.paths.Root, name, s)
 	e := c.entry(key)
 	if err := e.acquire(ctx); err != nil {
 		return "busy"

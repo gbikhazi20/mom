@@ -48,7 +48,7 @@ func (c *credentials) login(ctx context.Context, name string, s mcp.Server, show
 	if s.OAuth == nil {
 		return errors.New("configure [servers.<name>.oauth] to enable mom-owned OAuth")
 	}
-	key := credentialKey(name, s)
+	key := credentialKey(c.paths.Root, name, s)
 	entry := c.entry(key)
 	if err := entry.acquire(ctx); err != nil {
 		return err
@@ -60,6 +60,7 @@ func (c *credentials) login(ctx context.Context, name string, s mcp.Server, show
 	}
 	defer listener.Close()
 	callback := "http://" + listener.Addr().String() + "/callback"
+	var persistenceError error
 	cfg := &auth.AuthorizationCodeHandlerConfig{
 		RedirectURL:         callback,
 		RequestRefreshToken: true,
@@ -70,6 +71,7 @@ func (c *credentials) login(ctx context.Context, name string, s mcp.Server, show
 		NewTokenSource: func(ctx context.Context, cfg *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
 			record := &credentialRecord{Generation: rand.Text(), Config: *cfg, Token: *token}
 			if err := c.save(key, record); err != nil {
+				persistenceError = err
 				return nil, err
 			}
 			entry.record = record
@@ -113,6 +115,9 @@ func (c *credentials) login(ctx context.Context, name string, s mcp.Server, show
 		return errors.New("MCP server did not return an OAuth challenge; verify its URL and authentication settings")
 	}
 	if err := handler.Authorize(ctx, req, resp); err != nil {
+		if persistenceError != nil {
+			return persistenceError
+		}
 		return errors.New("OAuth login failed; check registration, issuer, scopes, callback port, and workspace approval")
 	}
 	if entry.record == nil {

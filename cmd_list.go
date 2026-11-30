@@ -25,7 +25,7 @@ type skillRow struct {
 	Scope string `json:"scope"`
 }
 
-func runMCP(p env.Paths, args []string) int {
+func runMCPInventory(p env.Paths, args []string) int {
 	return runInventory("mcp", args, func(json bool) int {
 		f, err := mcp.Load(p.MCPFile)
 		if err != nil {

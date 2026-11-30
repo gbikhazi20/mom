@@ -46,12 +46,12 @@ func (s Server) ValidateProxy() error {
 	return nil
 }
 
-func ProxyEntry(name string, s Server, executable string) (Server, error) {
+func ProxyEntry(name string, s Server, executable, home string) (Server, error) {
 	if err := s.ValidateProxy(); err != nil {
 		return Server{}, err
 	}
 	if !filepath.IsAbs(executable) {
 		return Server{}, fmt.Errorf("mom executable must be absolute")
 	}
-	return Server{Command: executable, Args: []string{"mcp", "proxy", name}, Only: s.Only, Claude: s.Claude, Codex: s.Codex}, nil
+	return Server{Command: executable, Args: []string{"mcp", "proxy", name}, Env: map[string]string{"MOM_HOME": home}, Only: s.Only, Claude: s.Claude, Codex: s.Codex}, nil
 }

@@ -304,3 +304,68 @@ func readClaude(t *testing.T, e mcpEnv) map[string]any {
 }
 
 func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+func TestProxySyncKeepsSecretsInMomAndRestoresDirectEntries(t *testing.T) {
+	e := mcpFixture(t)
+	canonical := `[servers.linear-server]
+proxy = true
+url = "https://mcp.linear.app/mcp"
+[servers.linear-server.headers]
+X-Private = "${secret:NOT_AVAILABLE}"
+[servers.linear-server.oauth]
+client_id = "mom"
+issuer = "https://mcp.linear.app"
+client_secret = "${secret:ALSO_NOT_AVAILABLE}"
+`
+	write(t, e.p.MCPFile, canonical)
+	pl := MCPSyncPlan(e.p, e.store)
+	if len(pl.Problems) != 0 {
+		t.Fatalf("proxy sync resolved upstream secrets: %+v", pl.Problems)
+	}
+	e.apply(t, pl)
+	text, native, err := mcp.ReadCodex(e.p.CodexConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := native["linear-server"]
+	args := toStrings(entry["args"])
+	if !filepath.IsAbs(entry["command"].(string)) || strings.Join(args, " ") != "mcp proxy linear-server" {
+		t.Fatalf("bad proxy entry: %+v", entry)
+	}
+	if strings.Contains(text, "NOT_AVAILABLE") || strings.Contains(text, "X-Private") || strings.Contains(text, "client_secret") {
+		t.Fatal("upstream authentication escaped into native config")
+	}
+	claude, err := mcp.ReadClaude(e.p.ClaudeJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claude["linear-server"]["type"] != "stdio" {
+		t.Fatalf("bad Claude entry %+v", claude)
+	}
+	if pl := MCPSyncPlan(e.p, e.store); len(pl.Actions) != 0 || len(pl.Problems) != 0 {
+		t.Fatalf("proxy sync not idempotent: %+v", pl)
+	}
+	write(t, e.p.MCPFile, "[servers.linear-server]\nurl = \"https://mcp.linear.app/mcp\"\n")
+	e.apply(t, MCPSyncPlan(e.p, e.store))
+	_, native, err = mcp.ReadCodex(e.p.CodexConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if native["linear-server"]["url"] != "https://mcp.linear.app/mcp" || native["linear-server"]["command"] != nil {
+		t.Fatalf("direct mode not restored: %+v", native)
+	}
+}
+
+func TestProxySyncRejectsNativeTransportOverrides(t *testing.T) {
+	e := mcpFixture(t)
+	write(t, e.p.MCPFile, `[servers.test]
+proxy = true
+url = "https://example.com/mcp"
+[servers.test.codex]
+url = "https://bypass.example/mcp"
+`)
+	pl := MCPSyncPlan(e.p, e.store)
+	if len(pl.Problems) == 0 || !strings.Contains(pl.Problems[0].Detail, "conflicts") {
+		t.Fatalf("override accepted: %+v", pl)
+	}
+}

@@ -33,7 +33,13 @@ type relay struct {
 func Relay(ctx context.Context, client *http.Client, endpoint string, input io.Reader, output io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	r := &relay{ctx: ctx, client: client, endpoint: endpoint, output: output, failed: make(chan error, 1)}
-	defer func() { cancel(); r.closeSession() }()
+	defer func() {
+		cancel()
+		if closer, ok := input.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		r.closeSession()
+	}()
 	slots := make(chan struct{}, 64)
 	go func() {
 		scan := bufio.NewScanner(input)

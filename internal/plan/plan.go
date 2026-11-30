@@ -32,7 +32,6 @@ const (
 	OpState   Op = "state"   // overwrite mom's own state file with Content
 
 	OpSecretSet       Op = "secret" // store Content under name Path
-	OpPrivateDir      Op = "private-dir"
 	OpListenUnix      Op = "listen-unix"
 	OpClaudeMCPAdd    Op = "claude-mcp-add"    // `claude mcp add-json -s user Path Content`
 	OpClaudeMCPRemove Op = "claude-mcp-remove" // `claude mcp remove -s user Path`
@@ -123,8 +122,6 @@ func apply(a Action, paths env.Paths, rt Runtime, backupRoot string) error {
 		return filepath.Join(backupRoot, strings.TrimPrefix(paths.Short(path), "~/"))
 	}
 	switch a.Op {
-	case OpPrivateDir:
-		return privateDir(a.Path)
 	case OpListenUnix:
 		if rt.Listener == nil {
 			return fmt.Errorf("no listener destination")

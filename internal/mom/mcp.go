@@ -139,6 +139,22 @@ func MCPSyncPlan(p env.Paths, store secrets.Store) plan.Plan {
 	resolved := map[string]mcp.Server{}
 	unresolved := map[string]bool{}
 	for name, s := range canon.Servers {
+		if s.OAuth != nil && !s.Proxy {
+			unresolved[name] = true
+			pl.Problem(p.MCPFile, name+": mom OAuth requires proxy = true", "enable the proxy or remove the OAuth settings")
+			continue
+		}
+		if s.Proxy {
+			bin, err := os.Executable()
+			if err == nil {
+				resolved[name], err = mcp.ProxyEntry(name, s, bin, p.Home)
+			}
+			if err != nil {
+				unresolved[name] = true
+				pl.Problem(p.MCPFile, name+": "+err.Error(), "fix the proxy configuration")
+			}
+			continue
+		}
 		r, err := s.Resolved(store)
 		if err != nil {
 			unresolved[name] = true
@@ -256,6 +272,13 @@ func MCPDoctor(p env.Paths, store secrets.Store) []Finding {
 		out = append(out, Finding{LevelError, pr.Path, pr.Detail, pr.Fix})
 	}
 	drifted := map[string]bool{}
+	for _, pr := range pl.Problems {
+		for name := range canon.Servers {
+			if strings.HasPrefix(pr.Detail, name+":") {
+				drifted[name] = true
+			}
+		}
+	}
 	for _, a := range pl.Actions {
 		if a.Op == plan.OpState {
 			continue
@@ -263,6 +286,9 @@ func MCPDoctor(p env.Paths, store secrets.Store) []Finding {
 		path := p.ClaudeJSON
 		if a.Op == plan.OpReplace {
 			path = p.CodexConfig
+			for name := range canon.Servers {
+				drifted[name] = true
+			}
 		} else {
 			drifted[a.Path] = true
 		}
@@ -270,7 +296,7 @@ func MCPDoctor(p env.Paths, store secrets.Store) []Finding {
 	}
 	for _, name := range mcp.SortedNames(canon.Servers) {
 		if !drifted[name] {
-			out = append(out, Finding{LevelOK, p.MCPFile, "mcp " + name, ""})
+			out = append(out, Finding{LevelOK, p.MCPFile, "mcp " + name + ": configuration matches (connection not checked)", ""})
 		}
 	}
 

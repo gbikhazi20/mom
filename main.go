@@ -26,7 +26,7 @@ Usage:
   mom adopt  <path> [--dry-run] [--json] make an agent's diverged copy the canonical one
   mom mem ...                            shared memory (see: mom mem help)
   mom sesh ...                           Claude and Codex sessions (see: mom sesh help)
-  mom mcp ls [--json]                    MCP servers in ~/.mom/mcp/servers.toml
+  mom mcp ...                           MCP inventory, proxy, login, and connection health
   mom skill ls [--json]                  skills in ~/.mom
   mom secret set <NAME> [value]          store a secret in Keychain (reads stdin if no value)
   mom secret ls [--json]                 secrets servers.toml references, and whether each is stored
@@ -67,7 +67,7 @@ func main() {
 	case "sesh":
 		os.Exit(runSesh(paths, args))
 	case "mcp":
-		os.Exit(runMCP(paths, args))
+		os.Exit(runMCPCommand(paths, args))
 	case "skill":
 		os.Exit(runSkill(paths, args))
 	case "help", "-h", "--help":

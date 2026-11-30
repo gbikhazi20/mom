@@ -106,7 +106,7 @@ func TestOAuthLoginRefreshRestartAndLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := credentialKey("test", s)
+	key := credentialKey(d.Paths.Root, "test", s)
 	raw, err := d.Store.Get(key)
 	if err != nil {
 		t.Fatal(err)
@@ -149,29 +149,32 @@ func TestOAuthLoginRefreshRestartAndLogout(t *testing.T) {
 		t.Fatal("rotated refresh token was not persisted")
 	}
 	restored := newCredentials(d.Paths, d.Store)
-	token, err := restored.token(ctx, "test", s)
-	if err != nil || token != "access-second" {
-		t.Fatalf("restored token %q: %v", token, err)
+	grant, err := restored.grant(ctx, "test", s, "")
+	if err != nil || grant.token != "access-second" {
+		t.Fatalf("restored token unavailable: %v", err)
+	}
+	if _, err := restored.grant(ctx, "test", s, "another-login"); err == nil {
+		t.Fatal("connection silently switched credentials")
 	}
 	if err := Logout(ctx, client, "test"); err != nil {
 		t.Fatal(err)
 	}
 	restored = newCredentials(d.Paths, d.Store)
-	if _, err := restored.token(ctx, "test", s); err == nil {
+	if _, err := restored.grant(ctx, "test", s, ""); err == nil {
 		t.Fatal("logout did not clear persisted credentials")
 	}
 }
 
 func TestCredentialIdentityChangesWithServerAndClient(t *testing.T) {
 	s := mcp.Server{URL: "https://example.com/mcp", OAuth: &mcp.OAuthConfig{ClientID: "first"}}
-	original := credentialKey("test", s)
+	original := credentialKey("root", "test", s)
 	s.URL = "https://other.example/mcp"
-	if credentialKey("test", s) == original {
+	if credentialKey("root", "test", s) == original {
 		t.Fatal("credentials crossed resources")
 	}
 	s.URL = "https://example.com/mcp"
 	s.OAuth.ClientID = "second"
-	if credentialKey("test", s) == original {
+	if credentialKey("root", "test", s) == original {
 		t.Fatal("credentials crossed client identities")
 	}
 }

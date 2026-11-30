@@ -230,3 +230,70 @@ func TestDaemonRejectsForeignHost(t *testing.T) {
 		t.Fatalf("HTTP %d", w.Code)
 	}
 }
+
+func TestRelayStandaloneNotificationsAndCancellation(t *testing.T) {
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			w.WriteHeader(204)
+			return
+		}
+		if r.Method == "GET" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n")
+			http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+			return
+		}
+		var msg struct {
+			ID     int             `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		json.NewDecoder(r.Body).Decode(&msg)
+		switch msg.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Mcp-Session-Id", "session")
+			fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}`)
+		case "tools/call":
+			w.Header().Set("Content-Type", "text/event-stream")
+			http.NewResponseController(w).Flush()
+			close(started)
+			select {
+			case <-cancelled:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32800,\"message\":\"cancelled\"}}\n\n")
+		case "notifications/cancelled":
+			if !strings.Contains(string(msg.Params), `"requestId":2`) {
+				t.Error("cancellation request ID changed")
+			}
+			close(cancelled)
+			w.WriteHeader(202)
+		default:
+			w.WriteHeader(202)
+		}
+	}))
+	defer upstream.Close()
+	client, endpoint, _ := testDaemon(t, upstream.URL)
+	host := newHost(t, client, endpoint)
+	host.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	host.receive(t)
+	if host.receive(t)["method"] != "notifications/tools/list_changed" {
+		t.Fatal("standalone notification lost")
+	}
+	host.send(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	host.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait"}}`)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("call did not start")
+	}
+	host.send(t, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`)
+	if host.receive(t)["error"].(map[string]any)["code"] != float64(-32800) {
+		t.Fatal("cancellation response lost")
+	}
+}

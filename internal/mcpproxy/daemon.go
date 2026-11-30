@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -31,6 +30,7 @@ type Daemon struct {
 	Store secrets.Store
 	HTTP  *http.Client
 	auth  *credentials
+	stop  context.CancelFunc
 }
 
 func NewDaemon(paths env.Paths, store secrets.Store) *Daemon {
@@ -65,6 +65,12 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/health" && r.Method == "GET" {
 		_ = json.NewEncoder(w).Encode(map[string]string{"protocol": daemonProtocol})
+		return
+	}
+	if r.URL.Path == "/stop" && r.Method == "POST" && d.stop != nil {
+		w.WriteHeader(http.StatusNoContent)
+		_ = http.NewResponseController(w).Flush()
+		d.stop()
 		return
 	}
 	operation, name, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
@@ -141,6 +147,9 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) Serve(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d.stop = cancel
 	var listener net.Listener
 	p := plan.Plan{}
 	p.Add(plan.Action{Op: plan.OpListenUnix, Path: d.Paths.MCPSocket})
@@ -258,7 +267,21 @@ func Logout(ctx context.Context, client *http.Client, name string) error {
 
 func drainClose(resp *http.Response) {
 	if resp != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}
+}
+
+func Stop(ctx context.Context, socket string) error {
+	client := LocalClient(socket)
+	defer client.CloseIdleConnections()
+	req, _ := http.NewRequestWithContext(ctx, "POST", "http://mom/stop", nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return errors.New("MCP daemon is not reachable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return errors.New("could not stop MCP daemon")
+	}
+	return nil
 }
