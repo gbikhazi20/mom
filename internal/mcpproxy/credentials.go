@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,6 +23,8 @@ type credentialRecord struct {
 	Generation string        `json:"generation"`
 	Config     oauth2.Config `json:"config"`
 	Token      oauth2.Token  `json:"token"`
+	// Scopes are the scopes configured at login; changing them requires a new login.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 type credentialEntry struct {
@@ -52,11 +55,17 @@ func newCredentials(paths env.Paths, store secrets.Store) *credentials {
 	return &credentials{paths: paths, store: store, client: &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, entries: make(map[string]*credentialEntry)}
 }
 
+// credentialKey names the Keychain item for a server's OAuth record. It covers
+// only identity (resource and client), so rotating the client secret or moving
+// the callback port keeps the login; scope changes are checked against the record.
 func credentialKey(root, name string, s mcp.Server) string {
+	var issuer, clientID string
+	if s.OAuth != nil {
+		issuer, clientID = s.OAuth.Issuer, s.OAuth.ClientID
+	}
 	b, _ := json.Marshal(struct {
-		Root, Name, URL string
-		OAuth           *mcp.OAuthConfig
-	}{root, name, s.URL, s.OAuth})
+		Root, Name, URL, Issuer, ClientID string
+	}{root, name, s.URL, issuer, clientID})
 	return fmt.Sprintf("mcp-oauth-%x", sha256.Sum256(b))
 }
 
@@ -127,7 +136,7 @@ func (c *credentials) grant(ctx context.Context, name string, s mcp.Server, expe
 	if err := c.load(key, e); err != nil {
 		return grant{}, err
 	}
-	if e.record == nil {
+	if e.record == nil || !slices.Equal(e.record.Scopes, s.OAuth.Scopes) {
 		return grant{}, errors.New("login required")
 	}
 	if e.record.Generation == "" {
@@ -145,6 +154,10 @@ func (c *credentials) grant(ctx context.Context, name string, s mcp.Server, expe
 	}
 	if e.record.Token.Valid() {
 		return grant{e.record.Token.AccessToken, e.record.Generation}, nil
+	}
+	if s.OAuth.ClientID != "" {
+		// A preregistered client's secret may have been rotated since login.
+		e.record.Config.ClientSecret = s.OAuth.ClientSecret
 	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.client)
 	token, err := e.record.Config.TokenSource(ctx, &e.record.Token).Token()
@@ -195,7 +208,7 @@ func (c *credentials) status(ctx context.Context, name string, s mcp.Server) str
 	if e.dirty {
 		return "storage_unavailable"
 	}
-	if e.record == nil {
+	if e.record == nil || !slices.Equal(e.record.Scopes, s.OAuth.Scopes) {
 		return "login_required"
 	}
 	if e.record.Token.Valid() {

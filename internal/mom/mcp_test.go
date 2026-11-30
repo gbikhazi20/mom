@@ -42,6 +42,8 @@ theme = "dark"
 `
 
 // fakeClaude emulates `claude mcp add-json/remove -s user` on $MOM_HOME/.claude.json.
+const testMomBin = "/usr/local/bin/mom"
+
 const fakeClaude = `#!/bin/sh
 exec python3 - "$@" <<'PY'
 import json, os, sys
@@ -92,7 +94,7 @@ func (e mcpEnv) initAndSync(t *testing.T) {
 	imp.Extend(MCPImportPlan(e.p, e.store))
 	e.apply(t, imp)
 	sp := SyncPlan(e.p, true)
-	sp.Extend(MCPSyncPlan(e.p, e.store))
+	sp.Extend(MCPSyncPlan(e.p, e.store, testMomBin))
 	e.apply(t, sp)
 }
 
@@ -155,7 +157,7 @@ func TestLegacyMCPBlockIsReplaced(t *testing.T) {
 	}
 	legacy := strings.Replace(string(before), "generated from ~/.mom/mcp/", "generated from ~/.agents/mcp/", 1)
 	write(t, e.p.CodexConfig, legacy)
-	e.apply(t, MCPSyncPlan(e.p, e.store))
+	e.apply(t, MCPSyncPlan(e.p, e.store, testMomBin))
 	after, err := os.ReadFile(e.p.CodexConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +176,7 @@ func TestMCPAddRemoveAndMissingSecret(t *testing.T) {
 	f.WriteString("\n[servers.linear]\ncommand = \"npx\"\nargs = [\"-y\", \"linear-mcp\"]\nenv = { LINEAR_API_KEY = \"${secret:LINEAR_API_KEY}\" }\n")
 	f.Close()
 
-	pl := MCPSyncPlan(e.p, e.store)
+	pl := MCPSyncPlan(e.p, e.store, testMomBin)
 	if len(pl.Problems) != 1 || !strings.Contains(pl.Problems[0].Fix, "LINEAR_API_KEY") {
 		t.Fatalf("expected a missing-secret problem, got %+v", pl.Problems)
 	}
@@ -185,7 +187,7 @@ func TestMCPAddRemoveAndMissingSecret(t *testing.T) {
 
 	// Once the secret exists, both agents get it.
 	e.store.Set("LINEAR_API_KEY", "lin_api_abc")
-	e.apply(t, MCPSyncPlan(e.p, e.store))
+	e.apply(t, MCPSyncPlan(e.p, e.store, testMomBin))
 	claude := readClaude(t, e)
 	if claude["linear"] == nil || !strings.Contains(mustJSON(claude["linear"]), "lin_api_abc") {
 		t.Fatalf("claude linear = %v", claude["linear"])
@@ -199,7 +201,7 @@ func TestMCPAddRemoveAndMissingSecret(t *testing.T) {
 	// Removing it from servers.toml removes it from both agents.
 	text, _ := os.ReadFile(e.p.MCPFile)
 	os.WriteFile(e.p.MCPFile, []byte(strings.Split(string(text), "\n[servers.linear]")[0]+"\n"), 0o644)
-	e.apply(t, MCPSyncPlan(e.p, e.store))
+	e.apply(t, MCPSyncPlan(e.p, e.store, testMomBin))
 	if readClaude(t, e)["linear"] != nil {
 		t.Error("linear should be removed from Claude")
 	}
@@ -228,7 +230,7 @@ func TestMCPDriftAndUnmanaged(t *testing.T) {
 	os.WriteFile(e.p.ClaudeJSON, b, 0o644)
 
 	var drift, warn []string
-	for _, f := range MCPDoctor(e.p, e.store) {
+	for _, f := range MCPDoctor(e.p, e.store, testMomBin) {
 		switch f.Level {
 		case LevelDrift:
 			drift = append(drift, f.Detail)
@@ -245,7 +247,7 @@ func TestMCPDriftAndUnmanaged(t *testing.T) {
 
 	// Re-running init imports the new server; it reaches Codex on sync.
 	e.apply(t, MCPImportPlan(e.p, e.store))
-	e.apply(t, MCPSyncPlan(e.p, e.store))
+	e.apply(t, MCPSyncPlan(e.p, e.store, testMomBin))
 	_, codex, _ := mcp.ReadCodex(e.p.CodexConfig)
 	if codex["scratch"]["command"] != "scratch-mcp" {
 		t.Fatalf("codex scratch = %v", codex["scratch"])
@@ -278,13 +280,13 @@ func RewriteCodexForTest(text string, s map[string]map[string]any) string {
 
 func assertHealthy(t *testing.T, e mcpEnv) {
 	t.Helper()
-	all := append(Doctor(e.p), MCPDoctor(e.p, e.store)...)
+	all := append(Doctor(e.p), MCPDoctor(e.p, e.store, testMomBin)...)
 	for _, f := range all {
 		if f.Level != LevelOK {
 			t.Errorf("not healthy: %+v", f)
 		}
 	}
-	pl := MCPSyncPlan(e.p, e.store)
+	pl := MCPSyncPlan(e.p, e.store, testMomBin)
 	if len(pl.Actions) != 0 {
 		t.Errorf("sync not idempotent: %+v", pl.Actions)
 	}
@@ -318,7 +320,7 @@ issuer = "https://mcp.linear.app"
 client_secret = "${secret:ALSO_NOT_AVAILABLE}"
 `
 	write(t, e.p.MCPFile, canonical)
-	pl := MCPSyncPlan(e.p, e.store)
+	pl := MCPSyncPlan(e.p, e.store, testMomBin)
 	if len(pl.Problems) != 0 {
 		t.Fatalf("proxy sync resolved upstream secrets: %+v", pl.Problems)
 	}
@@ -329,7 +331,7 @@ client_secret = "${secret:ALSO_NOT_AVAILABLE}"
 	}
 	entry := native["linear-server"]
 	args := toStrings(entry["args"])
-	if !filepath.IsAbs(entry["command"].(string)) || strings.Join(args, " ") != "mcp proxy linear-server" {
+	if entry["command"] != testMomBin || strings.Join(args, " ") != "mcp proxy linear-server" {
 		t.Fatalf("bad proxy entry: %+v", entry)
 	}
 	if strings.Contains(text, "NOT_AVAILABLE") || strings.Contains(text, "X-Private") || strings.Contains(text, "client_secret") {
@@ -342,11 +344,11 @@ client_secret = "${secret:ALSO_NOT_AVAILABLE}"
 	if claude["linear-server"]["type"] != "stdio" {
 		t.Fatalf("bad Claude entry %+v", claude)
 	}
-	if pl := MCPSyncPlan(e.p, e.store); len(pl.Actions) != 0 || len(pl.Problems) != 0 {
+	if pl := MCPSyncPlan(e.p, e.store, testMomBin); len(pl.Actions) != 0 || len(pl.Problems) != 0 {
 		t.Fatalf("proxy sync not idempotent: %+v", pl)
 	}
 	write(t, e.p.MCPFile, "[servers.linear-server]\nurl = \"https://mcp.linear.app/mcp\"\n")
-	e.apply(t, MCPSyncPlan(e.p, e.store))
+	e.apply(t, MCPSyncPlan(e.p, e.store, testMomBin))
 	_, native, err = mcp.ReadCodex(e.p.CodexConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +366,7 @@ url = "https://example.com/mcp"
 [servers.test.codex]
 url = "https://bypass.example/mcp"
 `)
-	pl := MCPSyncPlan(e.p, e.store)
+	pl := MCPSyncPlan(e.p, e.store, testMomBin)
 	if len(pl.Problems) == 0 || !strings.Contains(pl.Problems[0].Detail, "conflicts") {
 		t.Fatalf("override accepted: %+v", pl)
 	}

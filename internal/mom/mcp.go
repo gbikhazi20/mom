@@ -127,8 +127,9 @@ func MCPImportPlan(p env.Paths, store secrets.Store) plan.Plan {
 	return pl
 }
 
-// MCPSyncPlan writes servers.toml into both agents.
-func MCPSyncPlan(p env.Paths, store secrets.Store) plan.Plan {
+// MCPSyncPlan writes servers.toml into both agents. momBin is the resolved
+// mom binary that proxied servers run, the same one the hooks use.
+func MCPSyncPlan(p env.Paths, store secrets.Store, momBin string) plan.Plan {
 	var pl plan.Plan
 	canon, err := mcp.Load(p.MCPFile)
 	if err != nil {
@@ -152,10 +153,8 @@ func MCPSyncPlan(p env.Paths, store secrets.Store) plan.Plan {
 			continue
 		}
 		if s.Proxy {
-			bin, err := os.Executable()
-			if err == nil {
-				resolved[name], err = mcp.ProxyEntry(name, s, bin, p.Home)
-			}
+			var err error
+			resolved[name], err = mcp.ProxyEntry(name, s, momBin, p.Home)
 			if err != nil {
 				unresolved[name] = true
 				pl.Problem(p.MCPFile, name+": "+err.Error(), "fix the proxy configuration")
@@ -271,7 +270,7 @@ func syncCodexMCP(p env.Paths, canon *mcp.File, resolved map[string]mcp.Server, 
 }
 
 // MCPDoctor reports MCP drift without changing anything.
-func MCPDoctor(p env.Paths, store secrets.Store) []Finding {
+func MCPDoctor(p env.Paths, store secrets.Store, momBin string) []Finding {
 	canon, err := mcp.Load(p.MCPFile)
 	if err != nil {
 		return []Finding{{LevelError, p.MCPFile, err.Error(), "fix the TOML by hand"}}
@@ -280,7 +279,7 @@ func MCPDoctor(p env.Paths, store secrets.Store) []Finding {
 		return []Finding{{LevelWarn, p.MCPFile, "no shared MCP config yet", "mom init --apply"}}
 	}
 	var out []Finding
-	pl := MCPSyncPlan(p, store)
+	pl := MCPSyncPlan(p, store, momBin)
 	for _, pr := range pl.Problems {
 		out = append(out, Finding{LevelError, pr.Path, pr.Detail, pr.Fix})
 	}

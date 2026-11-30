@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,7 +70,7 @@ func (c *credentials) login(ctx context.Context, name string, s mcp.Server, show
 			return fetchCode(ctx, listener, args.URL, showURL)
 		},
 		NewTokenSource: func(ctx context.Context, cfg *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
-			record := &credentialRecord{Generation: rand.Text(), Config: *cfg, Token: *token}
+			record := &credentialRecord{Generation: rand.Text(), Config: *cfg, Token: *token, Scopes: slices.Clone(s.OAuth.Scopes)}
 			if err := c.save(key, record); err != nil {
 				persistenceError = err
 				return nil, err

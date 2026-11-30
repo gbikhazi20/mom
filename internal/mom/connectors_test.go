@@ -169,7 +169,7 @@ func TestConnectorEditsComposeWithMemoryHooksAndMCPState(t *testing.T) {
 	e.initAndSync(t)
 	write(t, e.p.MCPFile, connectorConfig)
 	_, pending := connectorPlan(t, e.p, nil, false)
-	pl := MCPSyncPlan(e.p, e.store)
+	pl := MCPSyncPlan(e.p, e.store, testMomBin)
 	pl.Extend(IntegrationPlan(e.p, "/usr/local/bin/mom"))
 	AddConnectorPlan(e.p, &pl, map[string]bool{pending[0].ID: true}, false)
 	settingsWrites, stateWrites := 0, 0
@@ -197,7 +197,7 @@ func TestConnectorEditsComposeWithMemoryHooksAndMCPState(t *testing.T) {
 		t.Fatalf("MCP state overwritten: %+v %v", state, err)
 	}
 	write(t, e.p.MCPFile, connectorConfig+"\n[servers.other]\nurl = \"https://example.com/mcp\"\n")
-	e.apply(t, MCPSyncPlan(e.p, e.store))
+	e.apply(t, MCPSyncPlan(e.p, e.store, testMomBin))
 	state, err = loadState(e.p)
 	if err != nil || len(state.ConnectorApprovals) != 1 || len(state.ConnectorDenials) != 1 {
 		t.Fatal("later MCP sync discarded connector ownership")

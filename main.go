@@ -84,7 +84,7 @@ func runtime() plan.Runtime {
 
 func syncPlanWithConnectorDecisions(p env.Paths, force bool, decisions map[string]bool, review bool) (plan.Plan, []mom.ConnectorProposal) {
 	pl := mom.SyncPlan(p, force)
-	pl.Extend(mom.MCPSyncPlan(p, secrets.Default()))
+	pl.Extend(mom.MCPSyncPlan(p, secrets.Default(), momBin()))
 	pl.Extend(mom.IntegrationPlan(p, momBin()))
 	pending := mom.AddConnectorPlan(p, &pl, decisions, review)
 	return pl, pending
@@ -181,7 +181,7 @@ func runDoctor(p env.Paths, args []string) int {
 
 	findings := mom.Doctor(p)
 	if mom.Initialized(p) {
-		findings = append(findings, mom.MCPDoctor(p, secrets.Default())...)
+		findings = append(findings, mom.MCPDoctor(p, secrets.Default(), momBin())...)
 		findings = append(findings, mom.IntegrationDoctor(p, momBin())...)
 		findings = append(findings, mom.ConnectorDoctor(p)...)
 	}

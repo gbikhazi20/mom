@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/gbikhazi20/mom/internal/mcp"
+	"github.com/gbikhazi20/mom/internal/secrets"
+	"golang.org/x/oauth2"
 )
 
 func TestOAuthLoginRefreshRestartAndLogout(t *testing.T) {
@@ -176,5 +179,41 @@ func TestCredentialIdentityChangesWithServerAndClient(t *testing.T) {
 	s.OAuth.ClientID = "second"
 	if credentialKey("root", "test", s) == original {
 		t.Fatal("credentials crossed client identities")
+	}
+}
+
+func TestCredentialKeySurvivesSecretRotationAndScopeEdits(t *testing.T) {
+	s := mcp.Server{URL: "https://example.com/mcp", OAuth: &mcp.OAuthConfig{ClientID: "c", ClientSecret: "old", Scopes: []string{"read"}, CallbackPort: 1}}
+	key := credentialKey("root", "test", s)
+	s.OAuth = &mcp.OAuthConfig{ClientID: "c", ClientSecret: "new", Scopes: []string{"read", "write"}, CallbackPort: 2}
+	if credentialKey("root", "test", s) != key {
+		t.Fatal("rotating the secret or editing scopes lost the login")
+	}
+}
+
+func TestScopeChangeRequiresLogin(t *testing.T) {
+	p := testPaths(t)
+	store := secrets.FileStore{Path: filepath.Join(p.Home, "secrets.json")}
+	s := mcp.Server{URL: "https://example.com/mcp", OAuth: &mcp.OAuthConfig{ClientID: "c", Scopes: []string{"read"}}}
+	record, _ := json.Marshal(credentialRecord{
+		Generation: "g",
+		Config:     oauth2.Config{ClientID: "c", Endpoint: oauth2.Endpoint{TokenURL: "https://example.com/token"}},
+		Token:      oauth2.Token{AccessToken: "a", Expiry: time.Now().Add(time.Hour)},
+		Scopes:     []string{"read"},
+	})
+	if err := store.Set(credentialKey(p.Root, "test", s), string(record)); err != nil {
+		t.Fatal(err)
+	}
+	c := newCredentials(p, store)
+	ctx := context.Background()
+	if got := c.status(ctx, "test", s); got != "available" {
+		t.Fatalf("status %q", got)
+	}
+	s.OAuth.Scopes = []string{"read", "write"}
+	if got := c.status(ctx, "test", s); got != "login_required" {
+		t.Fatalf("status after scope change %q", got)
+	}
+	if _, err := c.grant(ctx, "test", s, ""); err == nil {
+		t.Fatal("old token used for new scopes")
 	}
 }
